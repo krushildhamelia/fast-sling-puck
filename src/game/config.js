@@ -71,11 +71,15 @@ export const GAME_CONFIG = {
     provider: 'webrtc_peerjs', // 'webrtc_peerjs' | 'firebase_rtdb'
     snapshotHz: 25,
     roomCodeLength: 5,
+    quickMatchSlots: ['LOBBY1', 'LOBBY2', 'LOBBY3', 'LOBBY4'],
     firebase: {
       enabled: false,
       databaseURL: '', // e.g. 'https://your-project-default-rtdb.firebaseio.com'
       apiKey: '',
     },
+    // Optional TURN relays for strict cellular/corporate NATs (e.g. Cloudflare Calls or Metered.ca).
+    // Example entry: { urls: 'turn:relay.example.com:3478', username: '...', credential: '...' }
+    turnServers: [],
     peerjs: {
       // Uses PeerJS cloud WSS broker when host is omitted.
       debug: 0,

@@ -19,6 +19,30 @@ export function normalizeRoomCode(input) {
     .slice(0, 6);
 }
 
+export function buildInviteUrl(roomCode) {
+  const code = normalizeRoomCode(roomCode);
+  if (!code || typeof window === 'undefined') return '';
+  const url = new URL(window.location.href);
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('room', code);
+  return url.toString();
+}
+
+function buildPeerOptions() {
+  const base = GAME_CONFIG.multiplayer.peerjs || {};
+  const extraTurns = Array.isArray(GAME_CONFIG.multiplayer.turnServers)
+    ? GAME_CONFIG.multiplayer.turnServers
+    : [];
+  return {
+    ...base,
+    config: {
+      ...(base.config || {}),
+      iceServers: [...(base.config?.iceServers || []), ...extraTurns],
+    },
+  };
+}
+
 /**
  * Unified multiplayer room adapter supporting:
  * 1. WebRTC DataChannel via PeerJS WSS signaling (default, zero-config, HTTPS-safe)
@@ -46,7 +70,7 @@ export class OnlineMultiplayerAdapter {
     this.handlers.onStatus?.({ status, detail, role: this.role, roomCode: this.roomCode });
   }
 
-  async hostRoom(customCode = null) {
+  async hostRoom(customCode = null, { silent = false } = {}) {
     this.disconnect();
     this.role = 'host';
     this.roomCode = normalizeRoomCode(customCode) || generateRoomCode();
@@ -59,7 +83,7 @@ export class OnlineMultiplayerAdapter {
     return new Promise((resolve) => {
       try {
         const peerId = `${PEER_PREFIX}${this.roomCode}`;
-        this.peer = new Peer(peerId, { ...GAME_CONFIG.multiplayer.peerjs });
+        this.peer = new Peer(peerId, buildPeerOptions());
 
         this.peer.on('open', () => {
           this._setStatus('waiting', `Room ${this.roomCode} ready — waiting for Player 2`);
@@ -79,19 +103,21 @@ export class OnlineMultiplayerAdapter {
             err?.type === 'unavailable-id'
               ? `Room code ${this.roomCode} is already taken. Try again!`
               : `Connection error: ${err?.message || err?.type || 'network unavailable'}`;
-          this._setStatus('error', msg);
-          this.handlers.onError?.(msg);
-          resolve({ ok: false, error: msg });
+          if (!silent) {
+            this._setStatus('error', msg);
+            this.handlers.onError?.(msg);
+          }
+          resolve({ ok: false, errorType: err?.type, error: msg });
         });
       } catch (err) {
         const msg = `Could not start WebRTC room: ${err.message}`;
-        this._setStatus('error', msg);
+        if (!silent) this._setStatus('error', msg);
         resolve({ ok: false, error: msg });
       }
     });
   }
 
-  async joinRoom(codeInput) {
+  async joinRoom(codeInput, { silent = false, timeoutMs = 9000 } = {}) {
     const code = normalizeRoomCode(codeInput);
     if (code.length < 4) {
       return { ok: false, error: 'Enter a 4–6 character room code.' };
@@ -107,15 +133,17 @@ export class OnlineMultiplayerAdapter {
 
     return new Promise((resolve) => {
       try {
-        this.peer = new Peer(undefined, { ...GAME_CONFIG.multiplayer.peerjs });
+        this.peer = new Peer(undefined, buildPeerOptions());
         let settled = false;
 
-        const fail = (msg) => {
+        const fail = (msg, errorType = '') => {
           if (settled) return;
           settled = true;
-          this._setStatus('error', msg);
-          this.handlers.onError?.(msg);
-          resolve({ ok: false, error: msg });
+          if (!silent) {
+            this._setStatus('error', msg);
+            this.handlers.onError?.(msg);
+          }
+          resolve({ ok: false, errorType, error: msg });
         };
 
         this.peer.on('open', () => {
@@ -130,8 +158,8 @@ export class OnlineMultiplayerAdapter {
             }
           });
           setTimeout(() => {
-            if (!settled) fail(`Room ${code} timed out — check the code or Wi-Fi.`);
-          }, 9000);
+            if (!settled) fail(`Room ${code} timed out — check the code or Wi-Fi.`, 'timeout');
+          }, timeoutMs);
         });
 
         this.peer.on('error', (err) => {
@@ -139,12 +167,38 @@ export class OnlineMultiplayerAdapter {
             err?.type === 'peer-unavailable'
               ? `Room ${code} not found. Double-check the code.`
               : `Could not join room: ${err?.message || err?.type || 'offline'}`;
-          fail(msg);
+          fail(msg, err?.type);
         });
       } catch (err) {
         resolve({ ok: false, error: err.message });
       }
     });
+  }
+
+  /**
+   * Quick Match across anonymous public lobby slots.
+   * Tries joining an occupied slot first; if all are empty, hosts the first free slot!
+   */
+  async quickMatch() {
+    const slots = GAME_CONFIG.multiplayer.quickMatchSlots || ['LOBBY1', 'LOBBY2', 'LOBBY3', 'LOBBY4'];
+    this._setStatus('connecting', 'Finding open Quick Match player...');
+
+    for (const slot of slots) {
+      const joined = await this.joinRoom(slot, { silent: true, timeoutMs: 2800 });
+      if (joined.ok) {
+        return { ok: true, action: 'joined', roomCode: slot };
+      }
+    }
+
+    for (const slot of slots) {
+      const hosted = await this.hostRoom(slot, { silent: true });
+      if (hosted.ok) {
+        this._setStatus('waiting', `Quick Match slot ${slot} open — waiting for rival...`);
+        return { ok: true, action: 'hosting', roomCode: slot };
+      }
+    }
+
+    return this.hostRoom();
   }
 
   _attachConnection(conn, onOpenCb) {

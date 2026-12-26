@@ -920,20 +920,36 @@ export class SlingPuckSimulation {
   }
 
   /**
-   * Applies authoritative host snapshot smoothly on guest client.
+   * Applies authoritative host snapshot smoothly on guest client and emits
+   * local transition events (countdown, gate_cross, sling, phase, gameover)
+   * so the guest gets matching SFX, flashes, particles, and modals.
    */
   applySnapshot(snap, lerpFactor = 0.55) {
     if (!snap || !Array.isArray(snap.p)) return;
+    const prevPhase = this.phase;
+    const prevCountdownCeil = Math.ceil(this.countdownTimer);
+    const prevWinner = this.winner;
+
     this.tickCount = snap.t;
     this.phase = snap.ph;
     this.countdownTimer = snap.cd;
     this.matchTimeSec = snap.mt;
     this.winner = snap.w;
 
+    const newCountdownCeil = Math.max(0, Math.ceil(this.countdownTimer));
+    if (this.phase === 'countdown' && newCountdownCeil !== prevCountdownCeil && newCountdownCeil > 0) {
+      this.lastCountdownInt = newCountdownCeil;
+      this.onEvent({ type: 'countdown', value: newCountdownCeil });
+    } else if (prevPhase === 'countdown' && this.phase === 'playing') {
+      this.lastCountdownInt = 0;
+      this.onEvent({ type: 'countdown', value: 0 });
+    }
+
     for (const arr of snap.p) {
       const [id, x, z, vx, vz, angle] = arr;
       const p = this.getPuckById(id);
       if (!p) continue;
+      const prevSide = p.side;
       const dist = Math.hypot(x - p.x, z - p.z);
       const alpha = dist > 1.8 ? 1.0 : lerpFactor;
       p.x += (x - p.x) * alpha;
@@ -941,13 +957,29 @@ export class SlingPuckSimulation {
       p.vx = vx;
       p.vz = vz;
       p.angle = angle;
-      p.side = p.z >= 0 ? 1 : 2;
+      const newSide = p.z >= 0 ? 1 : 2;
+      p.side = newSide;
+
+      if (this.phase === 'playing' && prevSide !== newSide && dist < 3.5) {
+        const speed = Math.hypot(vx, vz);
+        this.stats.gatePasses++;
+        this.onEvent({
+          type: 'gate_cross',
+          puckId: p.id,
+          toSide: newSide,
+          byP1: prevSide === 1 && newSide === 2,
+          x: p.x,
+          z: p.z,
+          speed,
+        });
+      }
     }
 
     if (Array.isArray(snap.b) && snap.b.length === 2) {
       [1, 2].forEach((side, idx) => {
         const [gp, px, pz, ten, ta, tp, tx] = snap.b[idx];
         const band = this.bands[side];
+        const prevTwang = band.twangAmp;
         band.grabbedPuckId = gp;
         band.pullX = px;
         band.pullZ = pz;
@@ -956,8 +988,34 @@ export class SlingPuckSimulation {
           band.twangAmp = ta;
           band.twangPhase = tp;
           band.twangX = tx;
+          if (this.phase === 'playing' && ta - prevTwang > 0.28) {
+            this.onEvent({
+              type: 'sling',
+              side,
+              puckId: gp,
+              x: tx,
+              z: (side === 1 ? 1 : -1) * BOARD.bandZ,
+              power: clamp((ta - 0.45) / 0.72, 0.2, 1.0),
+              kind: 'elastic',
+            });
+          }
         }
       });
+    }
+
+    if (this.phase !== prevPhase) {
+      if (this.phase === 'gameover' && (this.winner === 1 || this.winner === 2) && prevWinner !== this.winner) {
+        this.grabs.clear();
+        this.pucks.forEach((p) => { p.grabbedBy = null; });
+        this.onEvent({
+          type: 'gameover',
+          winner: this.winner,
+          durationSec: this.matchTimeSec,
+          counts: this.getSideCounts(),
+        });
+      } else {
+        this.onEvent({ type: 'phase', phase: this.phase });
+      }
     }
   }
 }

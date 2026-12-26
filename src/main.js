@@ -15,7 +15,11 @@ import { SoundEngine } from './game/audio.js';
 import { BOARD, SlingPuckSimulation } from './game/physics.js';
 import { AI_DIFFICULTIES, SlingAI } from './game/ai.js';
 import { BoardRenderer3D } from './game/renderer3d.js';
-import { OnlineMultiplayerAdapter, normalizeRoomCode } from './game/net/onlineAdapter.js';
+import {
+  OnlineMultiplayerAdapter,
+  buildInviteUrl,
+  normalizeRoomCode,
+} from './game/net/onlineAdapter.js';
 
 /**
  * Fast Sling Puck 3D — Main App Controller
@@ -84,6 +88,9 @@ class FastSlingApp {
         this.toast(role === 'host' ? 'Player 2 joined! Game on!' : 'Connected! You play from bottom!');
       },
       onPeerDisconnected: () => {
+        for (const [tok] of Array.from(this.sim.grabs.entries())) {
+          if (tok.startsWith('net_')) this.sim.releaseGrab(tok);
+        }
         if (this.mode === 'online' && this.screen === 'playing') {
           this.toast('Opponent left the match.');
           this.sim.setPaused(true);
@@ -99,6 +106,16 @@ class FastSlingApp {
     });
 
     this.activePointers = new Map(); // pointerId -> { side, token }
+    this.pendingInviteCode = '';
+    try {
+      const rawRoom = new URLSearchParams(window.location.search).get('room');
+      const norm = normalizeRoomCode(rawRoom);
+      if (norm.length >= 4) {
+        this.pendingInviteCode = norm;
+      }
+    } catch {
+      // ignore invalid URL search params
+    }
     this.lastTouchEndAt = 0;
     this._accum = 0;
     this._snapAccum = 0;
@@ -116,10 +133,32 @@ class FastSlingApp {
 
     if (needsAgeScreen()) {
       this.modal = 'age';
+    } else if (this.pendingInviteCode) {
+      this._openPendingInvite();
     }
 
     this.renderUI();
     this._loop(performance.now());
+  }
+
+  _openPendingInvite() {
+    const code = this.pendingInviteCode;
+    if (!code) return;
+    this.pendingInviteCode = '';
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('room');
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore history errors
+    }
+    this.modal = 'online';
+    this._prefillRoomCode = code;
+    this.renderUI();
+    this.net.joinRoom(code).then((res) => {
+      if (!res.ok) this.toast(res.error);
+      this.renderUI();
+    });
   }
 
   _bindGlobalGuards() {
@@ -218,9 +257,14 @@ class FastSlingApp {
       }
 
       if (this.mode === 'online' && this.onlineRole === 'guest') {
-        this.activePointers.set(e.pointerId, { side, token, puckId: puck.id });
-        this.sim.beginGrab(token, side, puck.id, world.x, world.z);
-        this.net.send({ type: 'grab_start', side, puckId: puck.id, x: world.x, z: world.z });
+        if (this.sim.beginGrab(token, side, puck.id, world.x, world.z)) {
+          this.activePointers.set(e.pointerId, { side, token, puckId: puck.id });
+          this.net.send({ type: 'grab_start', token, side, puckId: puck.id, x: world.x, z: world.z });
+          if (this.showGestureHint) {
+            this.showGestureHint = false;
+            this.renderUI();
+          }
+        }
       } else {
         if (this.sim.beginGrab(token, side, puck.id, world.x, world.z)) {
           this.activePointers.set(e.pointerId, { side, token, puckId: puck.id });
@@ -240,7 +284,13 @@ class FastSlingApp {
 
       this.sim.updateGrab(entry.token, world.x, world.z);
       if (this.mode === 'online' && this.onlineRole === 'guest') {
-        this.net.send({ type: 'grab_move', token: entry.token, x: world.x, z: world.z });
+        this.net.send({
+          type: 'grab_move',
+          token: entry.token,
+          puckId: entry.puckId,
+          x: world.x,
+          z: world.z,
+        });
       }
     });
 
@@ -250,7 +300,7 @@ class FastSlingApp {
       this.activePointers.delete(e.pointerId);
       this.sim.releaseGrab(entry.token);
       if (this.mode === 'online' && this.onlineRole === 'guest') {
-        this.net.send({ type: 'grab_end', token: entry.token });
+        this.net.send({ type: 'grab_end', token: entry.token, puckId: entry.puckId });
       }
     };
 
@@ -316,23 +366,16 @@ class FastSlingApp {
 
   _handleNetMessage(msg) {
     if (this.onlineRole === 'host') {
-      if (msg.type === 'grab_start') {
-        this.sim.beginGrab(`net_${msg.puckId}`, 2, msg.puckId, msg.x, msg.z);
-      } else if (msg.type === 'grab_move') {
-        // Guest uses their local pointer token; find matching grab owned by side 2
-        for (const [tok, g] of this.sim.grabs.entries()) {
-          if (g.side === 2 && tok.startsWith('net_')) {
-            this.sim.updateGrab(tok, msg.x, msg.z);
-            break;
-          }
+      const grabKey = msg.token ? `net_${msg.token}` : msg.puckId !== undefined ? `net_p_${msg.puckId}` : null;
+      if (msg.type === 'grab_start' && grabKey && msg.puckId !== undefined) {
+        this.sim.beginGrab(grabKey, 2, msg.puckId, msg.x, msg.z);
+      } else if (msg.type === 'grab_move' && grabKey) {
+        const updated = this.sim.updateGrab(grabKey, msg.x, msg.z);
+        if (!updated && msg.puckId !== undefined) {
+          this.sim.beginGrab(grabKey, 2, msg.puckId, msg.x, msg.z);
         }
-      } else if (msg.type === 'grab_end') {
-        for (const [tok, g] of this.sim.grabs.entries()) {
-          if (g.side === 2 && tok.startsWith('net_')) {
-            this.sim.releaseGrab(tok);
-            break;
-          }
-        }
+      } else if (msg.type === 'grab_end' && grabKey) {
+        this.sim.releaseGrab(grabKey);
       } else if (msg.type === 'rematch') {
         this.toast('Opponent wants a rematch!');
         this.startMatch('online');
@@ -872,6 +915,9 @@ class FastSlingApp {
   _onlineModalHTML() {
     const st = this.net.status;
     const providerLabel = this.net.activeProvider === 'firebase_rtdb' ? 'Firebase RTDB' : 'WebRTC P2P (Zero-Config)';
+    const inviteUrl = this.net.roomCode ? buildInviteUrl(this.net.roomCode) : '';
+    const prefill = this._prefillRoomCode || '';
+    const turnCount = Array.isArray(GAME_CONFIG.multiplayer.turnServers) ? GAME_CONFIG.multiplayer.turnServers.length : 0;
     return `
       <div class="modal-backdrop">
         <div class="modal-card">
@@ -879,32 +925,44 @@ class FastSlingApp {
             <h2>Online / Wi-Fi Room</h2>
             <button class="btn btn-icon btn-sm" data-action="close-modal">✕</button>
           </div>
-          <p>Play across the internet or same Wi-Fi with anonymous room codes and preset safe emotes only.</p>
+          <p>Play across the internet or same Wi-Fi with anonymous room codes, invite links, and preset safe emotes only.</p>
           <div class="inline-note">
-            Relay: <strong>${providerLabel}</strong> · State sync: <strong>${GAME_CONFIG.multiplayer.snapshotHz} Hz</strong> host-authoritative.
+            Relay: <strong>${providerLabel}</strong> · Sync: <strong>${GAME_CONFIG.multiplayer.snapshotHz} Hz</strong>${turnCount > 0 ? ` · TURN: <strong>${turnCount}</strong>` : ' · STUN'}
           </div>
           ${
             st === 'waiting'
               ? `
                 <div class="room-code-display">${this.net.roomCode}</div>
-                <div class="inline-ok">Share this code with Player 2! Waiting for them to join...</div>
+                <div class="inline-ok">Waiting for Player 2! Share the code or one-tap invite link:</div>
+                ${inviteUrl ? `<div class="inline-note" style="margin-top:6px;word-break:break-all;font-size:11px;user-select:text;-webkit-user-select:text;">${inviteUrl}</div>` : ''}
                 <div class="modal-actions">
+                  <button class="btn btn-primary" data-action="share-invite">Share Invite</button>
+                  <button class="btn btn-slate" data-action="copy-invite">Copy Link</button>
                   <button class="btn btn-slate" data-action="copy-room">Copy Code</button>
-                  <button class="btn" data-action="net-cancel">Cancel Room</button>
+                  <button class="btn" data-action="net-cancel">Cancel</button>
                 </div>
               `
-              : `
-                <div class="modal-actions" style="margin-bottom:12px;">
-                  <button class="btn btn-primary btn-block" data-action="host-room">Create New Room</button>
-                </div>
-                <div class="field">
-                  <label for="room-join-input">Or join a friend's room code</label>
-                  <input id="room-join-input" class="text-input" maxlength="6" placeholder="e.g. K7P4W" autocapitalize="characters" />
-                </div>
-                <div class="modal-actions">
-                  <button class="btn btn-coral btn-block" data-action="join-room">Join Room</button>
-                </div>
-              `
+              : st === 'connecting'
+                ? `
+                  <div class="room-code-display" style="font-size:18px;letter-spacing:0.08em;">CONNECTING…</div>
+                  <div class="inline-note">Negotiating direct peer-to-peer WebRTC link…</div>
+                  <div class="modal-actions">
+                    <button class="btn btn-block" data-action="net-cancel">Cancel</button>
+                  </div>
+                `
+                : `
+                  <div class="modal-actions" style="margin-bottom:10px;">
+                    <button class="btn btn-primary" style="flex:1;" data-action="quick-match">⚡ Quick Match</button>
+                    <button class="btn btn-slate" style="flex:1;" data-action="host-room">Create Room</button>
+                  </div>
+                  <div class="field">
+                    <label for="room-join-input">Or join a friend's room code</label>
+                    <input id="room-join-input" class="text-input" maxlength="6" value="${prefill}" placeholder="e.g. K7P4W" autocapitalize="characters" />
+                  </div>
+                  <div class="modal-actions">
+                    <button class="btn btn-coral btn-block" data-action="join-room">Join Room</button>
+                  </div>
+                `
           }
         </div>
       </div>
@@ -1122,6 +1180,10 @@ class FastSlingApp {
         this.sound.playClick();
         setStoredAgeBand(el.getAttribute('data-age'));
         this.modal = null;
+        if (this.pendingInviteCode) {
+          this._openPendingInvite();
+          return;
+        }
         this.renderUI();
       });
     });
@@ -1359,6 +1421,15 @@ class FastSlingApp {
         }
         this.startMatch(this.mode);
         break;
+      case 'quick-match':
+        this.net.quickMatch().then((res) => {
+          if (!res.ok) this.toast(res.error);
+          else if (res.action === 'hosting') {
+            this.toast(`Waiting in Quick Match (${res.roomCode})…`);
+          }
+          this.renderUI();
+        });
+        break;
       case 'host-room':
         this.net.hostRoom().then((res) => {
           if (!res.ok) this.toast(res.error);
@@ -1377,7 +1448,30 @@ class FastSlingApp {
         navigator.clipboard?.writeText(this.net.roomCode).catch(() => {});
         this.toast(`Copied room code: ${this.net.roomCode}`);
         break;
+      case 'copy-invite': {
+        const inviteUrl = buildInviteUrl(this.net.roomCode);
+        navigator.clipboard?.writeText(inviteUrl).catch(() => {});
+        this.toast('Invite link copied!');
+        break;
+      }
+      case 'share-invite': {
+        const inviteUrl = buildInviteUrl(this.net.roomCode);
+        if (navigator.share) {
+          navigator
+            .share({
+              title: 'Fast Sling Puck 3D',
+              text: `Join my Fast Sling Puck match! Room: ${this.net.roomCode}`,
+              url: inviteUrl,
+            })
+            .catch(() => {});
+        } else {
+          navigator.clipboard?.writeText(inviteUrl).catch(() => {});
+          this.toast('Invite link copied!');
+        }
+        break;
+      }
       case 'net-cancel':
+        this._prefillRoomCode = '';
         this.net.disconnect();
         this.renderUI();
         break;

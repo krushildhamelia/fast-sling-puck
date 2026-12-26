@@ -1,0 +1,11 @@
+{
+  "appId": "com.krushildhamelia.fastslingpuck",
+  "appName": "Fast Sling Puck",
+  "webDir": "dist",
+  "backgroundColor": "#1e2022",
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": false,
+    "webContentsDebuggingEnabled": false
+  }
+}

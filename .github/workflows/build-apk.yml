@@ -1,0 +1,139 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: 'Attach APK to a GitHub Release'
+        required: false
+        type: boolean
+        default: true
+      tag_name:
+        description: 'Optional tag/ref to build (defaults to current ref)'
+        required: false
+        type: string
+        default: ''
+      release_type:
+        description: 'Build type (uses signed release only when keystore secrets are configured)'
+        required: false
+        type: choice
+        options:
+          - debug
+          - release
+        default: debug
+  workflow_call:
+    inputs:
+      create_release:
+        required: false
+        type: boolean
+        default: true
+      tag_name:
+        required: false
+        type: string
+        default: ''
+      release_type:
+        required: false
+        type: string
+        default: debug
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_name || github.ref }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run physics invariants
+        run: npm run test:physics
+
+      - name: Build web bundle
+        run: npm run build
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Build APK (signed release if secrets exist, else debug)
+        id: apk
+        env:
+          REQUESTED_TYPE: ${{ inputs.release_type || 'debug' }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "$REQUESTED_TYPE" = "release" ] && [ -n "${KEYSTORE_B64:-}" ] && [ -n "${KEYSTORE_PASS:-}" ] && [ -n "${KEY_ALIAS:-}" ] && [ -n "${KEY_PASS:-}" ]; then
+            echo "Building signed release APK..."
+            echo "$KEYSTORE_B64" | base64 --decode > android/app/release.keystore
+            (
+              cd android
+              ./gradlew assembleRelease \
+                -Pandroid.injected.signing.store.file="$(pwd)/app/release.keystore" \
+                -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
+                -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+                -Pandroid.injected.signing.key.password="$KEY_PASS"
+            )
+            rm -f android/app/release.keystore
+            SRC="android/app/build/outputs/apk/release/app-release.apk"
+            OUT="fast-sling-puck-v${VERSION}-release.apk"
+          else
+            echo "Building installable debug APK..."
+            (cd android && ./gradlew assembleDebug)
+            SRC="android/app/build/outputs/apk/debug/app-debug.apk"
+            OUT="fast-sling-puck-v${VERSION}-debug.apk"
+          fi
+          cp "$SRC" "$OUT"
+          echo "apk_path=$OUT" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.apk.outputs.apk_path }}
+          path: ${{ steps.apk.outputs.apk_path }}
+
+      - name: Publish APK to GitHub Release
+        if: ${{ inputs.create_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ inputs.tag_name }}
+          VERSION: ${{ steps.apk.outputs.version }}
+          APK_PATH: ${{ steps.apk.outputs.apk_path }}
+        run: |
+          set -euo pipefail
+          TAG="${TAG_NAME:-v${VERSION}}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" --clobber
+          else
+            gh release create "$TAG" "$APK_PATH" --title "Fast Sling Puck ${TAG}" --generate-notes
+          fi

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+  />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Fast Sling Puck" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#2b2119" />
+  <meta
+    name="description"
+    content="Fast Sling Puck 3D — rapid tabletop slingshot puck duel with realistic elastic band physics, solo AI, split multi-touch, and online room-code multiplayer."
+  />
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='28' fill='%233d291a'/%3E%3Crect x='14' y='14' width='100' height='100' rx='18' fill='%23e8cfa6' stroke='%238a5a32' stroke-width='8'/%3E%3Crect x='14' y='59' width='36' height='10' fill='%238a5a32'/%3E%3Crect x='78' y='59' width='36' height='10' fill='%238a5a32'/%3E%3Cpath d='M18 96 Q64 114 110 96' stroke='%23c43c2e' stroke-width='6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='64' cy='90' r='14' fill='%232e2723' stroke='%23d9b583' stroke-width='4'/%3E%3Ccircle cx='64' cy='36' r='14' fill='%23f5e4c4' stroke='%23b38754' stroke-width='4'/%3E%3C/svg%3E"
+  />
+  <link
+    rel="apple-touch-icon"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='36' fill='%233d291a'/%3E%3Crect x='20' y='20' width='140' height='140' rx='24' fill='%23e8cfa6' stroke='%238a5a32' stroke-width='11'/%3E%3Crect x='20' y='83' width='50' height='14' fill='%238a5a32'/%3E%3Crect x='110' y='83' width='50' height='14' fill='%238a5a32'/%3E%3Cpath d='M26 135 Q90 160 154 135' stroke='%23c43c2e' stroke-width='8' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='90' cy='125' r='19' fill='%232e2723' stroke='%23d9b583' stroke-width='5'/%3E%3Ccircle cx='90' cy='52' r='19' fill='%23f5e4c4' stroke='%23b38754' stroke-width='5'/%3E%3C/svg%3E"
+  />
+  <title>Fast Sling Puck 3D</title>
+</head>
+<body>
+  <div id="game-root">
+    <canvas id="game-canvas" aria-label="Fast Sling Puck 3D Board"></canvas>
+    <div id="hud-layer"></div>
+    <div id="overlay-layer"></div>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
